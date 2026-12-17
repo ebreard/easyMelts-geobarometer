@@ -247,10 +247,11 @@ bool WriteZip(const std::string &path, const std::vector<ZipPart> &parts) {
     return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
-// Spin button on sheet1 at the top left of cell (col1, row1) (0-based), linked to `cell` (e.g. $B$1),
-// stepping by 1 between lo and hi. Wider than tall, so Excel draws it with left (-1) and right (+1)
-// arrows.
-bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int hi, int col1, int row1) {
+// Spin button on sheet1 filling cell (col1, row1) (0-based), linked to `cell` (e.g. $B$1), stepping by
+// 1 between lo and hi. Wider than tall, so Excel draws it with left (-1) and right (+1) arrows; the
+// cell is w_px by h_px pixels and lies left_px and top_px from the sheet's top left corner.
+bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int hi, int col1, int row1, int w_px, int h_px,
+                   int left_px, int top_px) {
     std::vector<ZipPart> parts;
     if (!ReadZip(xlsx, parts)) return false;
     auto part = [&](const std::string &name) -> ZipPart * {
@@ -288,7 +289,6 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
     const size_t after = drawing == std::string::npos ? std::string::npos : s.find("/>", drawing);
     if (root == std::string::npos || after == std::string::npos) return false;
     const int px = 9525; // EMU per pixel
-    const int w_px = 64, h_px = 22; // the button, anchored at the top left of (col1, row1) with a small margin
     auto xy = [&](const char *tag, int col, int colpx, int row, int rowpx) {
         return std::string("<") + tag + "><xdr:col>" + std::to_string(col) + "</xdr:col><xdr:colOff>" + std::to_string(colpx * px) +
                "</xdr:colOff><xdr:row>" + std::to_string(row) + "</xdr:row><xdr:rowOff>" + std::to_string(rowpx * px) +
@@ -299,7 +299,7 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
         "<mc:AlternateContent><mc:Choice Requires=\"x14\"><controls><mc:AlternateContent><mc:Choice Requires=\"x14\">"
         "<control shapeId=\"1025\" r:id=\"" + ctrl_id + "\" name=\"Spinner 1\"><controlPr defaultSize=\"0\" autoPict=\"0\" "
         "altText=\"Step to the previous or next run\"><anchor moveWithCells=\"1\">" +
-        xy("from", col1, 4, row1, 3) + xy("to", col1, 4 + w_px, row1, 3 + h_px) +
+        xy("from", col1, 0, row1, 0) + xy("to", col1 + 1, 0, row1 + 1, 0) +
         "</anchor></controlPr></control></mc:Choice></mc:AlternateContent></controls></mc:Choice></mc:AlternateContent>";
     s.insert(after + 2, controls);
     s.insert(root + 11, "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
@@ -312,8 +312,8 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
         "<formControlPr xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" objectType=\"Spin\" dx=\"16\" "
         "fmlaLink=\"" + cell + "\" max=\"" + hi_s + "\" min=\"" + lo_s + "\" page=\"10\" val=\"" + lo_s + "\"/>";
     // VML anchor: left column, its offset (px), top row, offset, right column, offset, bottom row, offset
-    const std::string anchor = std::to_string(col1) + ", 4, " + std::to_string(row1) + ", 3, " + std::to_string(col1) + ", " +
-                               std::to_string(4 + w_px) + ", " + std::to_string(row1) + ", " + std::to_string(3 + h_px);
+    const std::string anchor = std::to_string(col1) + ", 0, " + std::to_string(row1) + ", 0, " + std::to_string(col1 + 1) +
+                               ", 0, " + std::to_string(row1 + 1) + ", 0";
     const std::string vml =
         "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" "
         "xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\r\n"
@@ -321,7 +321,8 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
         "<v:shapetype id=\"_x0000_t201\" coordsize=\"21600,21600\" o:spt=\"201\" path=\"m,l,21600r21600,l21600,xe\">"
         "<v:stroke joinstyle=\"miter\"/><v:path shadowok=\"f\" o:extrusionok=\"f\" strokeok=\"f\" fillok=\"f\" o:connecttype=\"rect\"/>"
         "<o:lock v:ext=\"edit\" shapetype=\"t\"/></v:shapetype>"
-        "<v:shape id=\"_x0000_s1025\" type=\"#_x0000_t201\" style=\"position:absolute;width:" + std::to_string(w_px * 3 / 4) +
+        "<v:shape id=\"_x0000_s1025\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:" + std::to_string(left_px * 3 / 4) + "pt;margin-top:" +
+        std::to_string(top_px * 3 / 4) + "pt;width:" + std::to_string(w_px * 3 / 4) +
         "pt;height:" + std::to_string(h_px * 3 / 4) + "pt;z-index:1\" filled=\"f\" fillcolor=\"window [65]\" stroked=\"f\" "
         "strokecolor=\"windowText [64]\" o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\" text=\"t\"/>"
         "<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"/><x:ClientData ObjectType=\"Spin\">"
@@ -506,7 +507,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     // the charts draw
     lxw_format *pick = workbook_add_format(wb);
     format_set_bold(pick);
-    format_set_font_size(pick, 13);
+    format_set_font_size(pick, 18);
     format_set_align(pick, LXW_ALIGN_CENTER);
     format_set_align(pick, LXW_ALIGN_VERTICAL_CENTER);
     format_set_bg_color(pick, 0xFFF2CC);
@@ -518,7 +519,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     lxw_format *label = workbook_add_format(wb);
     format_set_bold(label);
     format_set_align(label, LXW_ALIGN_VERTICAL_CENTER);
-    worksheet_set_row(view, 0, 24, nullptr);
+    worksheet_set_row(view, 0, 40, nullptr); // tall, for the -1 / +1 arrows in C1
     worksheet_write_string(view, 0, 0, "Run no.", label);
     worksheet_write_number(view, 0, 1, 1, pick);
     lxw_data_validation dv = {};
@@ -569,7 +570,8 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     worksheet_write_formula(view, row, 1, ("=" + sval("phase1") + "&\", \"&" + sval("phase2") + "&\", \"&" + sval("phase3")).c_str(), nullptr);
     worksheet_set_column(view, 0, 0, 16, nullptr);
     worksheet_set_column(view, 1, 1, 46, nullptr);
-    worksheet_set_column(view, 2, 12, 9, nullptr);
+    worksheet_set_column(view, 2, 2, 16, nullptr); // C: the -1 / +1 arrows
+    worksheet_set_column(view, 3, 12, 9, nullptr);
 
     // values of the chosen run at each pressure (columns S to Z), #N/A where there is none
     const int c0 = 18; // S, clear of the two charts
@@ -734,7 +736,8 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     }
     // -1 / +1 arrows in C1 (a form control spin button: Excel allows at most 30000)
     // (if it cannot be added, the workbook is still complete: the run number is typed in B1)
-    AddSpinButton(xlsx, "$B$1", 1, std::min(n_runs, 30000), 2, 0);
+    // C1 is 16.71 characters (117 px) wide and 40 pt (53 px) tall; A and B are 117 and 327 px wide
+    AddSpinButton(xlsx, "$B$1", 1, std::min(n_runs, 30000), 2, 0, 117, 53, 117 + 327, 0);
     return true;
 }
 
