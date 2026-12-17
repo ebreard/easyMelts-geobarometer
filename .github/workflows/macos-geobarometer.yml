@@ -78,6 +78,7 @@ jobs:
           mkdir -p run && cd run
           ../geobarometer_cli --bishop out=mac 2>&1 | grep -a offset
           python3 ../tests/geobarometer_compare.py mac_detail.csv mac_summary.csv ../tests/geobarometer_reference_bishop_nno_detail.csv
+          python3 ../tools/benchmark_melts_excel.py mac_summary.csv ../tests/benchmark_bishop_reference.csv --tolerance 1
 
       - name: Parallel batch (jobs=2) with conditions for each row
         run: |
@@ -90,6 +91,9 @@ jobs:
           unzip -l jobs.xlsx | grep -E "worksheets/sheet|charts/chart"
           test "$(unzip -l jobs.xlsx | grep -c 'worksheets/sheet')" = "3"
           test "$(unzip -l jobs.xlsx | grep -c 'charts/chart')" = "2"
+          # the Viewer's -1/+1 spin button, linked to the run number in B1
+          unzip -p jobs.xlsx xl/ctrlProps/ctrlProp1.xml | grep -q 'objectType="Spin".*fmlaLink="\$B\$1"'
+          unzip -p jobs.xlsx xl/worksheets/sheet1.xml | grep -q '<legacyDrawing'
 
       - name: GUI smoke test (hidden window)
         timeout-minutes: 20
@@ -104,8 +108,8 @@ jobs:
         if: always()
         run: |
           D=easyMelts_geobarometer_macos_${{ matrix.arch }}; mkdir -p $D
-          cp easyMelts easyMelts.command geobarometer_cli LICENSE.txt GEOBAROMETER.md tools/plot_geobarometer.py $D/ 2>/dev/null || true
-          cp docs/easyMelts_geobarometer_guide.pdf docs/glasses_template.csv docs/conditions_template.csv docs/README-macOS.txt $D/ 2>/dev/null || true
+          cp easyMelts easyMelts.command geobarometer_cli LICENSE.txt GEOBAROMETER.md tools/plot_geobarometer.py tools/benchmark_melts_excel.py $D/ 2>/dev/null || true
+          cp docs/easyMelts_geobarometer_guide.pdf docs/glasses_template.csv docs/conditions_template.csv docs/melts_excel_reference_template.csv docs/README-macOS.txt $D/ 2>/dev/null || true
           chmod +x $D/easyMelts $D/easyMelts.command $D/geobarometer_cli 2>/dev/null || true
           ditto -c -k --keepParent $D $D.zip
           ls -la $D

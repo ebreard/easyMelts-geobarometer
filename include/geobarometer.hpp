@@ -125,9 +125,12 @@ bool AppendSummaryCSV(const std::string &path, const std::vector<GeobarometerRun
 // columns are united by name (a detail file lists only the phases its runs met); notes stay last.
 bool MergeCSV(const std::vector<std::string> &parts, const std::string &path);
 
-// Excel workbook from a summary and detail pair (geobarometer_xlsx.cpp): a Viewer sheet where a run is
-// picked from a list and its results and two charts follow, plus the Summary and Detail tables.
-bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv, const std::string &xlsx, std::string &error);
+// Excel workbook from a summary and detail pair (geobarometer_xlsx.cpp): a Viewer sheet where the run
+// number is stepped with -1/+1 arrows (or typed) and its results and two charts follow, plus the
+// Summary and Detail tables. Runs are numbered by fO2 offset, then in input order (by_fo2), or in the
+// order of the files.
+bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv, const std::string &xlsx, std::string &error,
+                   bool by_fo2 = true);
 bool WriteDetailCSV(const std::string &path, const GeobarometerSettings &s, const std::vector<GeobarometerRun> &runs);
 
 } // namespace Geobarometer
