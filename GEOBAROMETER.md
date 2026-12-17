@@ -112,7 +112,7 @@ residual curves of every draw with the spread of P3 and P2.
 
 **Export Excel** in the tab, `xlsx=1` on the command line, or `geobarometer_cli --xlsx name` for
 files already written, makes `name.xlsx`: a *Viewer* sheet where the run number in cell B1 is
-stepped with the -1 / +1 arrows next to it (or typed), as in the `temp` sheet of MELTS_Excel, and
+stepped with the up (+1) and down (-1) arrows next to it (or typed), as in the `temp` sheet of MELTS_Excel, and
 its results, flags and two native charts (saturation temperatures; residuals with the fitted
 parabolas and their vertices) follow, plus the *Summary* table (filterable, with the flags) and the
 *Detail* table. It works the same for 2 runs or 2000. The runs are numbered as the Viewer steps

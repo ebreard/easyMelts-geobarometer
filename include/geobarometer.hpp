@@ -126,7 +126,7 @@ bool AppendSummaryCSV(const std::string &path, const std::vector<GeobarometerRun
 bool MergeCSV(const std::vector<std::string> &parts, const std::string &path);
 
 // Excel workbook from a summary and detail pair (geobarometer_xlsx.cpp): a Viewer sheet where the run
-// number is stepped with -1/+1 arrows (or typed) and its results and two charts follow, plus the
+// number is stepped with up/down arrows (or typed) and its results and two charts follow, plus the
 // Summary and Detail tables. Runs are numbered by fO2 offset, then in input order (by_fo2), or in the
 // order of the files.
 bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv, const std::string &xlsx, std::string &error,

@@ -5,7 +5,7 @@
 
  The workbook is written from the summary and detail CSV files, so it can be made for any run of the
  window or the command-line tool, including the files of earlier releases. It has three sheets:
- Viewer (a run number in B1, stepped with the -1/+1 arrows of a spin button next to it or typed; the
+ Viewer (a run number in B1, stepped with the up (+1) and down (-1) arrows of a spin button next to it, or typed; the
  run's results and two native Excel charts follow it), Summary (one row per run, with its flags,
  filterable) and Detail (one row per run and pressure).
 
@@ -119,8 +119,8 @@ lxw_chart_line Line(lxw_color_t color, float width, uint8_t dash = LXW_CHART_LIN
 
 // ---- the spin button, added to the finished workbook ----
 // An .xlsx file is a zip archive. Its parts are read back, the Viewer sheet (sheet1) gets a form
-// control written the way Excel writes one (a VML shape for older readers, a controls element and a
-// ctrlProp part for Excel 2010 and later), and the archive is written again. Parts that do not change
+// control as a VML shape (the Excel 2007 form, which every Excel since and LibreOffice read; Excel
+// rejected the Excel 2010 controls element written next to it), and the archive is written again. Parts that do not change
 // are copied as they are (still compressed); the changed and new ones are stored.
 
 struct ZipPart {
@@ -248,8 +248,7 @@ bool WriteZip(const std::string &path, const std::vector<ZipPart> &parts) {
 }
 
 // Spin button on sheet1 filling cell (col1, row1) (0-based), linked to `cell` (e.g. $B$1), stepping by
-// 1 between lo and hi. Wider than tall, so Excel draws it with left (-1) and right (+1) arrows; the
-// cell is w_px by h_px pixels and lies left_px and top_px from the sheet's top left corner.
+// 1 between lo and hi (up +1, down -1); the cell is w_px by h_px pixels and lies left_px and top_px from the sheet's top left corner.
 bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int hi, int col1, int row1, int w_px, int h_px,
                    int left_px, int top_px) {
     std::vector<ZipPart> parts;
@@ -261,56 +260,31 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
     };
     ZipPart *sheet = part("xl/worksheets/sheet1.xml"), *rels = part("xl/worksheets/_rels/sheet1.xml.rels"),
             *types = part("[Content_Types].xml");
-    if (!sheet || !rels || !types || part("xl/drawings/vmlDrawing1.vml") || part("xl/ctrlProps/ctrlProp1.xml")) return false;
+    if (!sheet || !rels || !types || part("xl/drawings/vmlDrawing1.vml")) return false;
     std::string s, r, t;
     if (!Inflate(*sheet, s) || !Inflate(*rels, r) || !Inflate(*types, t)) return false;
 
     int next = 1;
     while (r.find("Id=\"rId" + std::to_string(next) + "\"") != std::string::npos) ++next;
-    const std::string vml_id = "rId" + std::to_string(next), ctrl_id = "rId" + std::to_string(next + 1);
+    const std::string vml_id = "rId" + std::to_string(next);
     const size_t rend = r.rfind("</Relationships>");
     if (rend == std::string::npos) return false;
     r.insert(rend, "<Relationship Id=\"" + vml_id +
                        "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" "
-                       "Target=\"../drawings/vmlDrawing1.vml\"/><Relationship Id=\"" + ctrl_id +
-                       "\" Type=\"http://schemas.microsoft.com/office/2007/relationships/ctrlProp\" Target=\"../ctrlProps/ctrlProp1.xml\"/>");
+                       "Target=\"../drawings/vmlDrawing1.vml\"/>");
 
     const size_t tend = t.rfind("</Types>");
     if (tend == std::string::npos) return false;
-    std::string add;
     if (t.find("Extension=\"vml\"") == std::string::npos)
-        add += "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>";
-    add += "<Override PartName=\"/xl/ctrlProps/ctrlProp1.xml\" ContentType=\"application/vnd.ms-excel.controlproperties+xml\"/>";
-    t.insert(tend, add);
+        t.insert(tend, "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>");
 
-    // the sheet: namespaces on its root, then legacyDrawing and controls right after its drawing
-    const size_t root = s.find("<worksheet ");
+    // the sheet: legacyDrawing right after its drawing
     const size_t drawing = s.find("<drawing ");
     const size_t after = drawing == std::string::npos ? std::string::npos : s.find("/>", drawing);
-    if (root == std::string::npos || after == std::string::npos) return false;
-    const int px = 9525; // EMU per pixel
-    auto xy = [&](const char *tag, int col, int colpx, int row, int rowpx) {
-        return std::string("<") + tag + "><xdr:col>" + std::to_string(col) + "</xdr:col><xdr:colOff>" + std::to_string(colpx * px) +
-               "</xdr:colOff><xdr:row>" + std::to_string(row) + "</xdr:row><xdr:rowOff>" + std::to_string(rowpx * px) +
-               "</xdr:rowOff></" + tag + ">";
-    };
-    const std::string controls =
-        "<legacyDrawing r:id=\"" + vml_id + "\"/>"
-        "<mc:AlternateContent><mc:Choice Requires=\"x14\"><controls><mc:AlternateContent><mc:Choice Requires=\"x14\">"
-        "<control shapeId=\"1025\" r:id=\"" + ctrl_id + "\" name=\"Spinner 1\"><controlPr defaultSize=\"0\" autoPict=\"0\" "
-        "altText=\"Step to the previous or next run\"><anchor moveWithCells=\"1\">" +
-        xy("from", col1, 0, row1, 0) + xy("to", col1 + 1, 0, row1 + 1, 0) +
-        "</anchor></controlPr></control></mc:Choice></mc:AlternateContent></controls></mc:Choice></mc:AlternateContent>";
-    s.insert(after + 2, controls);
-    s.insert(root + 11, "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
-                        "xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" "
-                        "xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" ");
+    if (after == std::string::npos) return false;
+    s.insert(after + 2, "<legacyDrawing r:id=\"" + vml_id + "\"/>");
 
     const std::string lo_s = std::to_string(lo), hi_s = std::to_string(hi);
-    const std::string ctrl =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-        "<formControlPr xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" objectType=\"Spin\" dx=\"16\" "
-        "fmlaLink=\"" + cell + "\" max=\"" + hi_s + "\" min=\"" + lo_s + "\" page=\"10\" val=\"" + lo_s + "\"/>";
     // VML anchor: left column, its offset (px), top row, offset, right column, offset, bottom row, offset
     const std::string anchor = std::to_string(col1) + ", 0, " + std::to_string(row1) + ", 0, " + std::to_string(col1 + 1) +
                                ", 0, " + std::to_string(row1 + 1) + ", 0";
@@ -333,15 +307,12 @@ bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int
     Store(*sheet, s);
     Store(*rels, r);
     Store(*types, t);
-    ZipPart v, c;
+    ZipPart v;
     v.name = "xl/drawings/vmlDrawing1.vml";
-    c.name = "xl/ctrlProps/ctrlProp1.xml";
-    v.time = c.time = sheet->time;
-    v.date = c.date = sheet->date;
+    v.time = sheet->time;
+    v.date = sheet->date;
     Store(v, vml);
-    Store(c, ctrl);
     parts.push_back(v);
-    parts.push_back(c);
     return WriteZip(xlsx, parts);
 }
 
@@ -519,7 +490,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     lxw_format *label = workbook_add_format(wb);
     format_set_bold(label);
     format_set_align(label, LXW_ALIGN_VERTICAL_CENTER);
-    worksheet_set_row(view, 0, 40, nullptr); // tall, for the -1 / +1 arrows in C1
+    worksheet_set_row(view, 0, 40, nullptr); // tall, for the arrows in C1
     worksheet_write_string(view, 0, 0, "Run no.", label);
     worksheet_write_number(view, 0, 1, 1, pick);
     lxw_data_validation dv = {};
@@ -537,7 +508,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
                              "\"type a run number from 1 to " + of_n + " in B1\")").c_str(),
                             title);
     worksheet_write_string(view, 1, 0,
-                           (std::string("Step through the runs with the -1 / +1 arrows next to B1, or type a run number in B1. ") +
+                           (std::string("Step through the runs with the up (+1) and down (-1) arrows next to B1, or type a run number in B1. ") +
                             (by_fo2 ? "Runs go through every analysis at one fO2 offset, in the order of the input file, then the next offset. "
                                     : "Runs follow the order of the input file. ") +
                             "Their results and the two charts follow. Summary lists every run with its number and flags (filter a "
@@ -570,7 +541,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     worksheet_write_formula(view, row, 1, ("=" + sval("phase1") + "&\", \"&" + sval("phase2") + "&\", \"&" + sval("phase3")).c_str(), nullptr);
     worksheet_set_column(view, 0, 0, 16, nullptr);
     worksheet_set_column(view, 1, 1, 46, nullptr);
-    worksheet_set_column(view, 2, 2, 16, nullptr); // C: the -1 / +1 arrows
+    worksheet_set_column(view, 2, 2, 16, nullptr); // C: the arrows
     worksheet_set_column(view, 3, 12, 9, nullptr);
 
     // values of the chosen run at each pressure (columns S to Z), #N/A where there is none
@@ -734,7 +705,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
         error = std::string("cannot write ") + xlsx + ": " + lxw_strerror(e);
         return false;
     }
-    // -1 / +1 arrows in C1 (a form control spin button: Excel allows at most 30000)
+    // up / down arrows in C1 (a form control spin button: Excel allows at most 30000)
     // (if it cannot be added, the workbook is still complete: the run number is typed in B1)
     // C1 is 16.71 characters (117 px) wide and 40 pt (53 px) tall; A and B are 117 and 327 px wide
     AddSpinButton(xlsx, "$B$1", 1, std::min(n_runs, 30000), 2, 0, 117, 53, 117 + 327, 0);
