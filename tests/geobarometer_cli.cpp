@@ -12,6 +12,8 @@
        suppress (comma list, default amphibole,biotite), stop (1|0), out (file prefix),
        negative (zero|skip: a negative oxide amount counts as 0, or the composition is not calculated),
        xlsx (1: also write <out>.xlsx, an Excel workbook with a run viewer and charts),
+       order (fo2: the workbook steps through every analysis at one fO2 offset, then the next, the
+       default; input: in the order of the file, all offsets of an analysis together),
        jobs (run the file in that many parts at once, one per processor core, and join the results)
 
  Rows of the CSV file can override the grid, fO2, phases, rule and threshold in their own columns
@@ -170,9 +172,14 @@ int main(int argc, char **argv) {
     }
     auto get = [&](const char *k, const std::string &d) { return kv.count(k) ? kv[k] : d; };
     // Excel workbook of <out>_summary.csv and <out>_detail.csv
-    auto workbook = [](const std::string &out) {
+    const std::string order = get("order", "fo2");
+    if (order != "fo2" && order != "input") {
+        std::cerr << "error: order is 'fo2' or 'input', not '" << order << "'" << std::endl;
+        return 1;
+    }
+    auto workbook = [&](const std::string &out) {
         std::string err;
-        if (!Geobarometer::WriteWorkbook(out + "_summary.csv", out + "_detail.csv", out + ".xlsx", err)) {
+        if (!Geobarometer::WriteWorkbook(out + "_summary.csv", out + "_detail.csv", out + ".xlsx", err, order == "fo2")) {
             std::cerr << "error: " << err << std::endl;
             return false;
         }
@@ -194,7 +201,7 @@ int main(int argc, char **argv) {
     if (jobs > 1 && !file.empty() && file != "--bishop") {
         std::vector<std::string> keys;
         for (const auto &p : kv)
-            if (p.first != "jobs" && p.first != "out" && p.first != "xlsx") keys.push_back(p.first + "=" + p.second);
+            if (p.first != "jobs" && p.first != "out" && p.first != "xlsx" && p.first != "order") keys.push_back(p.first + "=" + p.second);
         const int code = RunInParts(argv[0], file, jobs, keys, get("out", "geobarometer"));
         if (xlsx && !workbook(get("out", "geobarometer"))) return 1;
         return code;

@@ -5,8 +5,15 @@
 
  The workbook is written from the summary and detail CSV files, so it can be made for any run of the
  window or the command-line tool, including the files of earlier releases. It has three sheets:
- Viewer (pick a run from a list; its results and two native Excel charts follow the choice),
- Summary (one row per run, with its flags, filterable) and Detail (one row per run and pressure).
+ Viewer (a run number in B1, stepped with the up (+1) and down (-1) arrows of a spin button next to it, or typed; the
+ run's results and two native Excel charts follow it), Summary (one row per run, with its flags,
+ filterable) and Detail (one row per run and pressure).
+
+ Runs are numbered in the order the Viewer steps through them: by default every analysis at the
+ first fO2 offset in the order of the input file, then every analysis at the next offset, and so on
+ (MELTS_Excel's temp sheet steps through its rows the same way). Summary and Detail list the runs in
+ that order, with the number in their first column. The spin button is a form control (no macro):
+ libxlsxwriter has none, so it is added to the finished file (AddSpinButton).
 */
 
 #include "geobarometer.hpp"
@@ -14,12 +21,18 @@ extern "C" {
 #include "xlsxwriter.h"
 }
 
+#include <zlib.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <numeric>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -103,11 +116,212 @@ lxw_chart_line Line(lxw_color_t color, float width, uint8_t dash = LXW_CHART_LIN
     return l;
 }
 
+
+// ---- the spin button, added to the finished workbook ----
+// An .xlsx file is a zip archive. Its parts are read back, the Viewer sheet (sheet1) gets a form
+// control as a VML shape (the Excel 2007 form, which every Excel since and LibreOffice read; Excel
+// rejected the Excel 2010 controls element written next to it), and the archive is written again. Parts that do not change
+// are copied as they are (still compressed); the changed and new ones are stored.
+
+struct ZipPart {
+    std::string name, data; // data: as stored in the archive (compressed if method is 8)
+    uint16_t method = 0, time = 0, date = 0;
+    uint32_t crc = 0, usize = 0;
+};
+
+uint32_t Get32(const std::string &b, size_t i) {
+    return (uint32_t)(unsigned char)b[i] | (uint32_t)(unsigned char)b[i + 1] << 8 | (uint32_t)(unsigned char)b[i + 2] << 16 |
+           (uint32_t)(unsigned char)b[i + 3] << 24;
+}
+uint16_t Get16(const std::string &b, size_t i) { return (uint16_t)((unsigned char)b[i] | (unsigned char)b[i + 1] << 8); }
+void Put32(std::string &b, uint32_t v) {
+    for (int k = 0; k < 4; ++k) b += char((v >> (8 * k)) & 0xFF);
+}
+void Put16(std::string &b, uint16_t v) {
+    b += char(v & 0xFF);
+    b += char(v >> 8);
+}
+
+bool ReadZip(const std::string &path, std::vector<ZipPart> &parts) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    const std::string b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (b.size() < 22) return false;
+    size_t e = b.size() - 22;
+    while (Get32(b, e) != 0x06054b50) {
+        if (e == 0 || b.size() - e > 22 + 65535) return false;
+        --e;
+    }
+    const uint16_t n = Get16(b, e + 10);
+    size_t c = Get32(b, e + 16);
+    for (uint16_t k = 0; k < n; ++k) {
+        if (c + 46 > b.size() || Get32(b, c) != 0x02014b50) return false;
+        ZipPart p;
+        p.method = Get16(b, c + 10);
+        p.time = Get16(b, c + 12);
+        p.date = Get16(b, c + 14);
+        p.crc = Get32(b, c + 16);
+        const uint32_t csize = Get32(b, c + 20);
+        p.usize = Get32(b, c + 24);
+        const uint16_t nl = Get16(b, c + 28), xl = Get16(b, c + 30), cl = Get16(b, c + 32);
+        const size_t local = Get32(b, c + 42);
+        if (csize == 0xFFFFFFFF || p.usize == 0xFFFFFFFF || local + 30 > b.size() || (p.method != 0 && p.method != 8)) return false;
+        p.name = b.substr(c + 46, nl);
+        const size_t data = local + 30 + Get16(b, local + 26) + Get16(b, local + 28);
+        if (data + csize > b.size()) return false;
+        p.data = b.substr(data, csize);
+        parts.push_back(p);
+        c += 46 + nl + xl + cl;
+    }
+    return true;
+}
+
+bool Inflate(const ZipPart &p, std::string &out) {
+    if (p.method == 0) {
+        out = p.data;
+        return true;
+    }
+    out.assign(p.usize, '\0');
+    z_stream z = {};
+    if (inflateInit2(&z, -MAX_WBITS) != Z_OK) return false;
+    z.next_in = (Bytef *)p.data.data();
+    z.avail_in = (uInt)p.data.size();
+    z.next_out = (Bytef *)&out[0];
+    z.avail_out = (uInt)out.size();
+    const int r = inflate(&z, Z_FINISH);
+    inflateEnd(&z);
+    return r == Z_STREAM_END && z.total_out == out.size();
+}
+
+void Store(ZipPart &p, const std::string &text) {
+    p.method = 0;
+    p.data = text;
+    p.usize = (uint32_t)text.size();
+    p.crc = (uint32_t)crc32(0L, (const Bytef *)text.data(), (uInt)text.size());
+}
+
+bool WriteZip(const std::string &path, const std::vector<ZipPart> &parts) {
+    std::string out, dir;
+    for (const auto &p : parts) {
+        const uint32_t offset = (uint32_t)out.size();
+        for (std::string *h : {&out, &dir}) {
+            const bool central = h == &dir;
+            Put32(*h, central ? 0x02014b50 : 0x04034b50);
+            if (central) Put16(*h, 20);
+            Put16(*h, 20);
+            Put16(*h, 0);
+            Put16(*h, p.method);
+            Put16(*h, p.time);
+            Put16(*h, p.date);
+            Put32(*h, p.crc);
+            Put32(*h, (uint32_t)p.data.size());
+            Put32(*h, p.usize);
+            Put16(*h, (uint16_t)p.name.size());
+            Put16(*h, 0);
+            if (central) {
+                Put16(*h, 0);
+                Put16(*h, 0);
+                Put16(*h, 0);
+                Put32(*h, 0);
+                Put32(*h, offset);
+            }
+            *h += p.name;
+        }
+        out += p.data;
+    }
+    const uint32_t at = (uint32_t)out.size();
+    out += dir;
+    Put32(out, 0x06054b50);
+    Put32(out, 0);
+    Put16(out, (uint16_t)parts.size());
+    Put16(out, (uint16_t)parts.size());
+    Put32(out, (uint32_t)dir.size());
+    Put32(out, at);
+    Put16(out, 0);
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+        if (!o || !o.write(out.data(), (std::streamsize)out.size())) return false;
+    }
+    std::remove(path.c_str());
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// Spin button on sheet1 filling cell (col1, row1) (0-based), linked to `cell` (e.g. $B$1), stepping by
+// 1 between lo and hi (up +1, down -1); the cell is w_px by h_px pixels and lies left_px and top_px from the sheet's top left corner.
+bool AddSpinButton(const std::string &xlsx, const std::string &cell, int lo, int hi, int col1, int row1, int w_px, int h_px,
+                   int left_px, int top_px) {
+    std::vector<ZipPart> parts;
+    if (!ReadZip(xlsx, parts)) return false;
+    auto part = [&](const std::string &name) -> ZipPart * {
+        for (auto &p : parts)
+            if (p.name == name) return &p;
+        return nullptr;
+    };
+    ZipPart *sheet = part("xl/worksheets/sheet1.xml"), *rels = part("xl/worksheets/_rels/sheet1.xml.rels"),
+            *types = part("[Content_Types].xml");
+    if (!sheet || !rels || !types || part("xl/drawings/vmlDrawing1.vml")) return false;
+    std::string s, r, t;
+    if (!Inflate(*sheet, s) || !Inflate(*rels, r) || !Inflate(*types, t)) return false;
+
+    int next = 1;
+    while (r.find("Id=\"rId" + std::to_string(next) + "\"") != std::string::npos) ++next;
+    const std::string vml_id = "rId" + std::to_string(next);
+    const size_t rend = r.rfind("</Relationships>");
+    if (rend == std::string::npos) return false;
+    r.insert(rend, "<Relationship Id=\"" + vml_id +
+                       "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" "
+                       "Target=\"../drawings/vmlDrawing1.vml\"/>");
+
+    const size_t tend = t.rfind("</Types>");
+    if (tend == std::string::npos) return false;
+    if (t.find("Extension=\"vml\"") == std::string::npos)
+        t.insert(tend, "<Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>");
+
+    // the sheet: legacyDrawing right after its drawing
+    const size_t drawing = s.find("<drawing ");
+    const size_t after = drawing == std::string::npos ? std::string::npos : s.find("/>", drawing);
+    if (after == std::string::npos) return false;
+    s.insert(after + 2, "<legacyDrawing r:id=\"" + vml_id + "\"/>");
+
+    const std::string lo_s = std::to_string(lo), hi_s = std::to_string(hi);
+    // VML anchor: left column, its offset (px), top row, offset, right column, offset, bottom row, offset
+    const std::string anchor = std::to_string(col1) + ", 0, " + std::to_string(row1) + ", 0, " + std::to_string(col1 + 1) +
+                               ", 0, " + std::to_string(row1 + 1) + ", 0";
+    const std::string vml =
+        "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" "
+        "xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\r\n"
+        " <o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>"
+        "<v:shapetype id=\"_x0000_t201\" coordsize=\"21600,21600\" o:spt=\"201\" path=\"m,l,21600r21600,l21600,xe\">"
+        "<v:stroke joinstyle=\"miter\"/><v:path shadowok=\"f\" o:extrusionok=\"f\" strokeok=\"f\" fillok=\"f\" o:connecttype=\"rect\"/>"
+        "<o:lock v:ext=\"edit\" shapetype=\"t\"/></v:shapetype>"
+        "<v:shape id=\"_x0000_s1025\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:" + std::to_string(left_px * 3 / 4) + "pt;margin-top:" +
+        std::to_string(top_px * 3 / 4) + "pt;width:" + std::to_string(w_px * 3 / 4) +
+        "pt;height:" + std::to_string(h_px * 3 / 4) + "pt;z-index:1\" filled=\"f\" fillcolor=\"window [65]\" stroked=\"f\" "
+        "strokecolor=\"windowText [64]\" o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\" text=\"t\"/>"
+        "<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"/><x:ClientData ObjectType=\"Spin\">"
+        "<x:MoveWithCells/><x:Anchor>" + anchor + "</x:Anchor><x:PrintObject>False</x:PrintObject><x:AutoFill>False</x:AutoFill>"
+        "<x:Val>" + lo_s + "</x:Val><x:Min>" + lo_s + "</x:Min><x:Max>" + hi_s + "</x:Max><x:Inc>1</x:Inc><x:Page>10</x:Page>"
+        "<x:FmlaLink>" + cell + "</x:FmlaLink></x:ClientData></v:shape></xml>";
+
+    Store(*sheet, s);
+    Store(*rels, r);
+    Store(*types, t);
+    ZipPart v;
+    v.name = "xl/drawings/vmlDrawing1.vml";
+    v.time = sheet->time;
+    v.date = sheet->date;
+    Store(v, vml);
+    parts.push_back(v);
+    return WriteZip(xlsx, parts);
+}
+
 } // namespace
 
 namespace Geobarometer {
 
-bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv, const std::string &xlsx, std::string &error) {
+bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv, const std::string &xlsx, std::string &error,
+                   bool by_fo2) {
     std::vector<std::string> sh, dh;
     std::vector<std::vector<std::string>> srows, drows;
     if (!ReadTable(summary_csv, sh, srows)) {
@@ -147,6 +361,52 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
             dlabels[i] = occurrence[key] == 1 ? base : base + " #" + std::to_string(occurrence[key]);
         }
     }
+
+    // Analysis: the composition (row of the input file) a run belongs to. Its runs are consecutive,
+    // one per fO2 offset, so a new one starts with a new sample name or with an offset seen again.
+    const int n_runs = (int)srows.size();
+    std::vector<int> analysis(n_runs);
+    {
+        int n = 0;
+        std::set<std::string> offsets;
+        for (int i = 0; i < n_runs; ++i) {
+            if (i == 0 || srows[i][s_sample] != srows[i - 1][s_sample] || offsets.count(srows[i][s_off])) {
+                ++n;
+                offsets.clear();
+            }
+            offsets.insert(srows[i][s_off]);
+            analysis[i] = n;
+        }
+    }
+    // Order of the runs (Viewer, Summary and Detail): every analysis at the first offset of the file
+    // in input order, then at the next offset...; or, without by_fo2, the order of the file.
+    std::vector<int> order(n_runs);
+    std::iota(order.begin(), order.end(), 0);
+    if (by_fo2) {
+        std::map<double, int> group;
+        auto key = [&](int i) {
+            double v = 0.0;
+            Number(srows[i][s_off], v);
+            return v;
+        };
+        for (int i = 0; i < n_runs; ++i) group.emplace(key(i), (int)group.size());
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return group[key(a)] < group[key(b)]; });
+    }
+    std::vector<int> number(n_runs); // run number, from 1, in that order
+    for (int k = 0; k < n_runs; ++k) number[order[k]] = k + 1;
+    std::map<std::string, int> run_of_label;
+    for (int i = 0; i < n_runs; ++i) run_of_label[labels[i]] = i;
+    std::vector<int> drun(drows.size(), -1); // summary row of each detail row
+    for (size_t i = 0; i < drows.size(); ++i) {
+        auto it = run_of_label.find(dlabels[i]);
+        if (it != run_of_label.end()) drun[i] = it->second;
+    }
+    std::vector<int> dorder(drows.size()); // detail rows by run number, pressures kept in their order
+    std::iota(dorder.begin(), dorder.end(), 0);
+    std::stable_sort(dorder.begin(), dorder.end(), [&](int a, int b) {
+        const int na = drun[a] < 0 ? n_runs + 1 : number[drun[a]], nb = drun[b] < 0 ? n_runs + 1 : number[drun[b]];
+        return na < nb;
+    });
     // fixed axis ranges from all runs (Excel cannot follow the chosen run): pressures, and the temperatures
     double pmin = 1e300, pmax = -1e300, tmin = 1e300, tmax = -1e300;
     for (const auto &r : drows) {
@@ -184,41 +444,82 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     format_set_text_wrap(wrap);
     lxw_format *num = nullptr;
 
-    // Summary and Detail: the CSV tables, with the run label in front
+    // Summary and Detail: the CSV tables in run order, with the run number, label and analysis in front
+    const int lead = 3; // columns before those of the CSV file
     auto table = [&](lxw_worksheet *ws, const std::vector<std::string> &h, const std::vector<std::vector<std::string>> &rows,
-                     const std::vector<std::string> &lab) {
-        worksheet_write_string(ws, 0, 0, "run", head);
-        for (size_t c = 0; c < h.size(); ++c) worksheet_write_string(ws, 0, (lxw_col_t)(c + 1), h[c].c_str(), head);
-        for (size_t r = 0; r < rows.size(); ++r) {
-            worksheet_write_string(ws, (lxw_row_t)(r + 1), 0, lab[r].c_str(), nullptr);
-            for (size_t c = 0; c < h.size(); ++c) WriteCell(ws, (int)r + 1, (int)c + 1, rows[r][c], num);
+                     const std::vector<int> &rows_order, const std::vector<int> &run) {
+        worksheet_write_string(ws, 0, 0, "no.", head);
+        worksheet_write_string(ws, 0, 1, "run", head);
+        worksheet_write_string(ws, 0, 2, "analysis", head);
+        for (size_t c = 0; c < h.size(); ++c) worksheet_write_string(ws, 0, (lxw_col_t)(c + lead), h[c].c_str(), head);
+        for (size_t k = 0; k < rows_order.size(); ++k) {
+            const int i = rows_order[k], g = run[i];
+            const lxw_row_t r = (lxw_row_t)(k + 1);
+            if (g >= 0) {
+                worksheet_write_number(ws, r, 0, number[g], nullptr);
+                worksheet_write_string(ws, r, 1, labels[g].c_str(), nullptr);
+                worksheet_write_number(ws, r, 2, analysis[g], nullptr);
+            }
+            for (size_t c = 0; c < h.size(); ++c) WriteCell(ws, (int)r, (int)c + lead, rows[i][c], num);
         }
-        worksheet_freeze_panes(ws, 1, 1);
-        worksheet_autofilter(ws, 0, 0, (lxw_row_t)rows.size(), (lxw_col_t)h.size());
-        worksheet_set_column(ws, 0, 0, 34, nullptr);
-        worksheet_set_column(ws, 1, (lxw_col_t)h.size(), 12, nullptr);
+        worksheet_freeze_panes(ws, 1, 2);
+        worksheet_autofilter(ws, 0, 0, (lxw_row_t)rows.size(), (lxw_col_t)(h.size() + lead - 1));
+        worksheet_set_column(ws, 0, 0, 6, nullptr);
+        worksheet_set_column(ws, 1, 1, 34, nullptr);
+        worksheet_set_column(ws, 2, 2, 9, nullptr);
+        worksheet_set_column(ws, lead, (lxw_col_t)(h.size() + lead - 1), 12, nullptr);
     };
-    table(sum, sh, srows, labels);
-    table(det, dh, drows, dlabels);
+    std::vector<int> self(n_runs);
+    std::iota(self.begin(), self.end(), 0);
+    table(sum, sh, srows, order, self);
+    table(det, dh, drows, dorder, drun);
 
-    // Viewer: the run chosen in B1, its results, and the values the charts draw
-    const std::string sref = "=Summary!$A$2:$A$" + std::to_string(srows.size() + 1);
-    worksheet_write_string(view, 0, 0, "Run", bold);
-    worksheet_write_string(view, 0, 1, labels[0].c_str(), bold);
+    // Viewer: the run number in B1 (spin button at its right, or typed), its results, and the values
+    // the charts draw
+    lxw_format *pick = workbook_add_format(wb);
+    format_set_bold(pick);
+    format_set_font_size(pick, 18);
+    format_set_align(pick, LXW_ALIGN_CENTER);
+    format_set_align(pick, LXW_ALIGN_VERTICAL_CENTER);
+    format_set_bg_color(pick, 0xFFF2CC);
+    format_set_border(pick, LXW_BORDER_THIN);
+    lxw_format *title = workbook_add_format(wb);
+    format_set_bold(title);
+    format_set_font_size(title, 13);
+    format_set_align(title, LXW_ALIGN_VERTICAL_CENTER);
+    lxw_format *label = workbook_add_format(wb);
+    format_set_bold(label);
+    format_set_align(label, LXW_ALIGN_VERTICAL_CENTER);
+    worksheet_set_row(view, 0, 40, nullptr); // tall, for the arrows in C1
+    worksheet_write_string(view, 0, 0, "Run no.", label);
+    worksheet_write_number(view, 0, 1, 1, pick);
     lxw_data_validation dv = {};
-    dv.validate = LXW_VALIDATION_TYPE_LIST_FORMULA;
-    dv.value_formula = sref.c_str();
+    dv.validate = LXW_VALIDATION_TYPE_INTEGER;
+    dv.criteria = LXW_VALIDATION_CRITERIA_BETWEEN;
+    dv.minimum_number = 1;
+    dv.maximum_number = n_runs;
+    dv.error_title = (char *)"Run number";
+    const std::string dv_message = "Type a run number from 1 to " + std::to_string(n_runs) + " (the no. column of Summary).";
+    dv.error_message = (char *)dv_message.c_str();
     worksheet_data_validation_cell(view, 0, 1, &dv);
+    const std::string of_n = std::to_string(n_runs);
+    worksheet_write_formula(view, 0, 3,
+                            ("=IFERROR(INDEX(Summary!$B:$B,$B$3)&\"   (\"&$B$1&\" of " + of_n + ", analysis \"&INDEX(Summary!$C:$C,$B$3)&\")\","
+                             "\"type a run number from 1 to " + of_n + " in B1\")").c_str(),
+                            title);
     worksheet_write_string(view, 1, 0,
-                           "Pick a run in B1 (arrow at its right). Its results and the two charts follow it. Summary lists "
-                           "every run with its flags (filter a column with its header arrow); Detail has every pressure.",
+                           (std::string("Step through the runs with the up (+1) and down (-1) arrows next to B1, or type a run number in B1. ") +
+                            (by_fo2 ? "Runs go through every analysis at one fO2 offset, in the order of the input file, then the next offset. "
+                                    : "Runs follow the order of the input file. ") +
+                            "Their results and the two charts follow. Summary lists every run with its number and flags (filter a "
+                            "column with its header arrow); Detail has every pressure.").c_str(),
                            note);
     worksheet_write_string(view, 2, 0, "summary row", grey);
     worksheet_write_formula(view, 2, 1, "=MATCH($B$1,Summary!$A:$A,0)", grey);
     worksheet_write_string(view, 2, 2, "detail row", grey);
     worksheet_write_formula(view, 2, 3, "=MATCH($B$1,Detail!$A:$A,0)", grey);
 
-    auto scol = [&](const std::string &name) { const int i = Find(sh, name); return i < 0 ? std::string() : Col(i + 1); };
+    auto scol = [&](const std::string &name) { const int i = Find(sh, name); return i < 0 ? std::string() : Col(i + lead); };
     auto sval = [&](const std::string &name) { // value of a summary column for the chosen run, "" if blank
         const std::string c = scol(name);
         if (c.empty()) return std::string("\"\"");
@@ -240,7 +541,8 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
     worksheet_write_formula(view, row, 1, ("=" + sval("phase1") + "&\", \"&" + sval("phase2") + "&\", \"&" + sval("phase3")).c_str(), nullptr);
     worksheet_set_column(view, 0, 0, 16, nullptr);
     worksheet_set_column(view, 1, 1, 46, nullptr);
-    worksheet_set_column(view, 2, 12, 9, nullptr);
+    worksheet_set_column(view, 2, 2, 16, nullptr); // C: the arrows
+    worksheet_set_column(view, 3, 12, 9, nullptr);
 
     // values of the chosen run at each pressure (columns S to Z), #N/A where there is none
     const int c0 = 18; // S, clear of the two charts
@@ -252,7 +554,7 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
         worksheet_write_formula(view, 3, c0 + 2 + k, ("=\"T \"&" + sval("phase" + std::to_string(k + 1))).c_str(), head);
     const std::string rowcol = "$" + Col(c0);
     auto dget = [&](int dcol, const std::string &r) {
-        const std::string c = Col(dcol + 1), ix = "INDEX(Detail!$" + c + ":$" + c + "," + r + ")";
+        const std::string c = Col(dcol + lead), ix = "INDEX(Detail!$" + c + ":$" + c + "," + r + ")";
         return "IF(INDEX(Detail!$A:$A," + r + ")<>$B$1,NA(),IF(" + ix + "=\"\",NA()," + ix + "))";
     };
     const int dcols[7] = {d_p, d_liq + 1, d_liq + 2, d_liq + 3, d_liq, d_d3, d_d2};
@@ -403,6 +705,10 @@ bool WriteWorkbook(const std::string &summary_csv, const std::string &detail_csv
         error = std::string("cannot write ") + xlsx + ": " + lxw_strerror(e);
         return false;
     }
+    // up / down arrows in C1 (a form control spin button: Excel allows at most 30000)
+    // (if it cannot be added, the workbook is still complete: the run number is typed in B1)
+    // C1 is 16.71 characters (117 px) wide and 40 pt (53 px) tall; A and B are 117 and 327 px wide
+    AddSpinButton(xlsx, "$B$1", 1, std::min(n_runs, 30000), 2, 0, 117, 53, 117 + 327, 0);
     return true;
 }
 

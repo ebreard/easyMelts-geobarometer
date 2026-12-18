@@ -111,10 +111,17 @@ The ensemble pages group draws by name (`TEC-210-1`, `TEC-210-2`, ... form `TEC-
 residual curves of every draw with the spread of P3 and P2.
 
 **Export Excel** in the tab, `xlsx=1` on the command line, or `geobarometer_cli --xlsx name` for
-files already written, makes `name.xlsx`: a *Viewer* sheet where a run is picked from the list in
-cell B1 and its results, flags and two native charts (saturation temperatures; residuals with the
-fitted parabolas and their vertices) follow the choice, plus the *Summary* table (filterable, with
-the flags) and the *Detail* table. It works the same for 2 runs or 2000. The workbook is made from
+files already written, makes `name.xlsx`: a *Viewer* sheet where the run number in cell B1 is
+stepped with the up (+1) and down (-1) arrows next to it (or typed), as in the `temp` sheet of MELTS_Excel, and
+its results, flags and two native charts (saturation temperatures; residuals with the fitted
+parabolas and their vertices) follow, plus the *Summary* table (filterable, with the flags) and the
+*Detail* table. It works the same for 2 runs or 2000. The runs are numbered as the Viewer steps
+through them: every analysis at the first fO2 offset in the order of the input file, then every
+analysis at the next offset, and so on; Summary and Detail list them in that order, with the number
+(`no.`) and the row of the input file (`analysis`) in front, so analyses that share a name stay
+apart. `order=input` on the command line keeps the order of the file instead (all the offsets of
+an analysis together). The arrows are an Excel form control, not a macro, so the file stays an
+.xlsx with no security prompt; LibreOffice shows them too. The workbook is made from
 the CSV files, so those of earlier releases convert too; their parabolas are not drawn, since the
 fit columns start with release 4.
 
@@ -169,8 +176,25 @@ Up to v0.3.0-geobarometer.1, easyMelts compiled its own copy of the MELTS solid-
 Keys: `version`, `p_start`, `p_end`, `p_step`, `t_start`, `t_end`, `t_step`, `buffer`
 (none, hm, nno, qfm, coh, iw), `offsets`, `phases`, `rule` (any or phase1), `threshold`,
 `h2o`, `suppress`, `stop`, `negative`, `quiet`, `step_timeout`, `out`, `jobs`, `xlsx` (1: also
-write `<out>.xlsx`). `geobarometer_cli --xlsx name` makes the workbook of `name_summary.csv` and
+write `<out>.xlsx`), `order` (`fo2`, the default, or `input`: the order of the workbook's runs). `geobarometer_cli --xlsx name` makes the workbook of `name_summary.csv` and
 `name_detail.csv` written before.
+
+## Benchmarking against MELTS_Excel
+
+`tools/benchmark_melts_excel.py` (Python 3, no other package) compares the pressures of a run with
+those of MELTS_Excel. Put the MELTS_Excel results in a CSV file, one row per run, with the columns of
+`docs/melts_excel_reference_template.csv`: `sample`, `fO2_offset`, `P3`, `P2` (blank where
+MELTS_Excel found none) and, optionally, `phases` and `note`. Then
+
+    python benchmark_melts_excel.py name_summary.csv melts_excel.csv --tolerance 5
+
+pairs each row with the easyMelts run of the same sample and offset (analyses with the same name are
+paired in input order; `--by-row` pairs by position instead), prints each pair, the mean, RMS and
+largest difference of P3 and P2, and the runs where only one program found a pressure, and writes
+`name_benchmark.csv` with the differences and the easyMelts flags. It prints a warning when the
+reference lists other phases than the run (for runs with other phase sets than quartz and two
+feldspars), and ends with FAIL (exit code 1) when a difference is larger than the tolerance. The
+tests run it on the Bishop Tuff result.
 
 ## Source code and licence
 
